@@ -4,7 +4,7 @@ Local macOS meeting recorder:
 
 1. watches for Google Meet, Teams, Zoom, Webex, or Whereby in browsers/apps, plus Slack huddles (see [Huddle Detection](#huddle-detection))
 2. asks before recording
-3. records the configured macOS audio input with `ffmpeg` as `.wav`
+3. records the configured macOS audio input with `ffmpeg` as `.wav`, then archives finished recordings as verified lossless `.flac`
 4. transcribes via **OpenRouter** (cloud; seconds per file) with automatic fallback to local `whisper` — in a separate process, so the watcher keeps listening (see [Background Transcription](#background-transcription))
 5. optionally cleans the raw transcript into notes via OpenRouter (falling back to `claude -p`)
 
@@ -157,7 +157,7 @@ audio in place; transcribe it later with `mrec transcribe <audio>`. Set
 
 ## Transcription Engine
 
-Transcription defaults to **OpenRouter** (`google/gemini-2.5-flash`): the `.wav` is
+Transcription defaults to **OpenRouter** (`google/gemini-2.5-flash`): the recording is
 transcoded to 16 kHz mono mp3, chunked, and transcribed in seconds for roughly
 $0.12 per hour of audio (`google/gemini-2.5-flash-lite` is ~$0.035/hr). It falls
 back to **local Whisper** automatically when there is no API key, no network, no
@@ -169,8 +169,8 @@ export MEETING_RECORDER_TRANSCRIBE_ENGINE=openrouter
 export MEETING_RECORDER_OPENROUTER_MODEL=google/gemini-2.5-flash
 # provide the key directly...
 export MEETING_RECORDER_OPENROUTER_API_KEY=sk-or-v1-...
-# ...or point at a dotenv file to read OPENROUTER_API_KEY from (e.g. the ant app)
-export MEETING_RECORDER_OPENROUTER_ENV_FILE=~/code/ant/.env
+# ...or point at a dotenv file to read OPENROUTER_API_KEY from (e.g. the recorder’s private config)
+export MEETING_RECORDER_OPENROUTER_ENV_FILE=~/.config/meeting-recorder/.env
 ```
 
 The background watcher does not inherit your shell environment: `mrec start` bakes
@@ -604,7 +604,7 @@ Environment variables:
 - `MEETING_RECORDER_TRANSCRIBE_ENGINE`: `openrouter` (default) or `whisper` (force local-only). OpenRouter falls back to Whisper on any key/network/credit/API error.
 - `MEETING_RECORDER_OPENROUTER_MODEL`: OpenRouter audio model. Default: `google/gemini-2.5-flash` (try `google/gemini-2.5-flash-lite` for ~3× cheaper).
 - `MEETING_RECORDER_OPENROUTER_API_KEY` / `OPENROUTER_API_KEY`: the key. If neither is set, `MEETING_RECORDER_OPENROUTER_ENV_FILE` is read.
-- `MEETING_RECORDER_OPENROUTER_ENV_FILE`: optional dotenv file to read `OPENROUTER_API_KEY` from (e.g. `~/code/ant/.env`).
+- `MEETING_RECORDER_OPENROUTER_ENV_FILE`: optional dotenv file to read `OPENROUTER_API_KEY` from (e.g. `~/.config/meeting-recorder/.env`).
 - `MEETING_RECORDER_LOW_CREDIT_USD`: warn in `mrec engine` / `doctor` / the menu bar when the OpenRouter balance drops below this. At `$0` the API returns 402 and every transcription silently falls back to Whisper. Default: `2`. Set to `0` to disable.
 - `MEETING_RECORDER_OPENROUTER_CREDITS_TIMEOUT`: timeout for the `/credits` balance check. Default: `10`s.
 - `MEETING_RECORDER_OPENROUTER_CHUNK_SECONDS`: audio chunk length sent per request. Default: `600`.
@@ -645,8 +645,19 @@ Environment variables:
 
 ## Recording Reliability
 
-The tool records new meetings as `.wav` rather than `.m4a`. WAV files are larger, but they are much safer for long recordings because they remain easier to recover if the process is stopped unexpectedly. Older `.m4a` recordings without a finalized MP4 `moov` atom may not be transcribable.
+The tool records new meetings as `.wav` rather than `.m4a`. Finished captures are archived as lossless FLAC to save space. During capture, WAV files are larger, but they are much safer for long recordings because they remain easier to recover if the process is stopped unexpectedly. Older `.m4a` recordings without a finalized MP4 `moov` atom may not be transcribable.
 
 ### Capture the whole meeting, not just your mic
 
 If `MEETING_RECORDER_AUDIO_DEVICE` points at a plain microphone (or falls back to the default), the recording captures **your side clearly and the far side barely** — the other participants only reach the mic as faint speaker bleed. Worse, a browser meeting and `ffmpeg` both holding the same built-in mic can drop a large fraction of the audio. Run `mrec doctor`: it now reports whether the selected device is a loopback (records everyone) or microphone-only (warns), and the watcher posts a notification if it starts a mic-only recording. For full coverage, follow **Audio Setup** above to create a BlackHole aggregate device and point `MEETING_RECORDER_AUDIO_DEVICE` at it by name.
+
+### Lossless audio storage
+
+Finished WAV captures are converted to FLAC before transcription. The recorder compares
+SHA-256 hashes of the complete decoded PCM audio, sample rate, channel count and channel
+layout before removing the WAV. Existing transcript/rendered links are updated, and a
+`<stem>.audio-archive.json` verification receipt is saved beside the recording. Conversion
+failure keeps the WAV and does not prevent transcription. Temporary capture parts are never
+archived. Set `MEETING_RECORDER_ARCHIVE_FLAC=0` to keep future captures as WAV.
+
+FLAC keeps the same samples and timestamps; it does not downsample or mix channels.

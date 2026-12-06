@@ -32,6 +32,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from xml.sax.saxutils import escape
 
+from audio_archive import archive_wav
+
 
 ROOT = Path(os.environ.get("MEETING_RECORDER_DIR", "~/Meetings/Recordings")).expanduser()
 LOG = Path(os.environ.get("MEETING_RECORDER_LOG", "~/Library/Logs/meeting-recorder.log")).expanduser()
@@ -255,7 +257,7 @@ OPENROUTER_PROMPT = os.environ.get(
     "commentary, headings, or timestamps. If there is no intelligible speech, output nothing.",
 )
 # Optional dotenv-style file to read OPENROUTER_API_KEY from when it is not in
-# the environment (e.g. the ant app's ~/code/ant/.env). Only the key line is read.
+# the environment (e.g. ~/.config/meeting-recorder/.env). Only the key line is read.
 OPENROUTER_ENV_FILE = _setting("MEETING_RECORDER_OPENROUTER_ENV_FILE", "openrouter_env_file")
 OPENROUTER_CREDITS_TIMEOUT = int(os.environ.get("MEETING_RECORDER_OPENROUTER_CREDITS_TIMEOUT", "10"))
 # Once the balance hits zero OpenRouter answers 402 and every transcription
@@ -1981,7 +1983,19 @@ def audio_mean_volume_db(audio: Path) -> float | None:
     return float(m.group(1)) if m else None
 
 
+def archive_recording_audio(audio: Path) -> Path:
+    """Archive finished capture audio; a failure must never prevent transcription."""
+    if os.environ.get("MEETING_RECORDER_ARCHIVE_FLAC", "1") == "0":
+        return audio
+    try:
+        return archive_wav(audio, reference_roots=(RENDERED_DIR,))
+    except Exception as exc:
+        log(f"lossless audio archival failed; retaining WAV: {exc}")
+        return audio
+
+
 def transcribe_audio(audio: Path) -> Path:
+    audio = archive_recording_audio(audio)
     out_dir = audio.with_suffix("")
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -2796,6 +2810,7 @@ def run_transcribe_job(audio: Path, *, detached: bool = True) -> int:
             )
             return 1
         try:
+            audio = archive_recording_audio(audio)
             final = transcribe_audio(audio)
         except Exception as exc:
             log(f"transcription error: {exc}")
@@ -2966,6 +2981,7 @@ def record_once(label: str) -> None:
         print(f"\nSaved {display_path(audio)}")
         print("Transcribing with Whisper...")
         try:
+            audio = archive_recording_audio(audio)
             final = transcribe_audio(audio)
         except KeyboardInterrupt:
             print("\nTranscription interrupted. The audio is still saved.")
